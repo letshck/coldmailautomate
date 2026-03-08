@@ -2,6 +2,7 @@ import pandas as pd
 import smtplib
 import time
 import os
+import sys
 from email.message import EmailMessage
 from dotenv import load_dotenv
 
@@ -15,6 +16,18 @@ if not EMAIL_ADDRESS or not EMAIL_PASSWORD:
     raise ValueError("EMAIL_ADDRESS and EMAIL_PASSWORD must be set in .env file")
 
 df = pd.read_csv("list.csv")
+
+# Command-line arguments for selective email sending
+# Usage: python automate.py 10      (sends first 10 emails)
+# Usage: python automate.py 5 15    (sends emails from row 5 to 15)
+if len(sys.argv) > 1:
+    start_index = int(sys.argv[1])
+    end_index = int(sys.argv[2]) if len(sys.argv) > 2 else start_index + 1
+else:
+    start_index = 0
+    end_index = len(df)
+
+print(f"Sending emails from row {start_index} to {end_index-1} (Total: {end_index - start_index})")
 
 # Validate required columns
 required_columns = ["contact_email", "company_name"]
@@ -67,8 +80,18 @@ except smtplib.SMTPException as e:
     print(f"ERROR: SMTP connection failed: {e}")
     exit(1)
 
+
+emails_to_send = 50
+
+
+
+emails_to_send = end_index - start_index
+
 try:
     for index, row in df.iterrows():
+        # Skip rows outside the specified range
+        if index < start_index or index >= end_index:
+            continue
         msg = EmailMessage()
         msg["Subject"] = "Application for Cybersecurity / AI Security Internship"
         msg["From"] = EMAIL_ADDRESS
