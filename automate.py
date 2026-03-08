@@ -3,6 +3,7 @@ import smtplib
 import time
 import os
 import sys
+import json
 from email.message import EmailMessage
 from dotenv import load_dotenv
 
@@ -11,23 +12,48 @@ load_dotenv()
 
 EMAIL_ADDRESS = os.getenv("EMAIL_ADDRESS")
 EMAIL_PASSWORD = os.getenv("EMAIL_PASSWORD")
+STATE_FILE = "send_state.json"
+DELAY_SECONDS = 120
 
 if not EMAIL_ADDRESS or not EMAIL_PASSWORD:
     raise ValueError("EMAIL_ADDRESS and EMAIL_PASSWORD must be set in .env file")
 
 df = pd.read_csv("list.csv")
 
-# Command-line arguments for selective email sending
-# Usage: python automate.py 10      (sends first 10 emails)
-# Usage: python automate.py 5 15    (sends emails from row 5 to 15)
 if len(sys.argv) > 1:
-    start_index = int(sys.argv[1])
-    end_index = int(sys.argv[2]) if len(sys.argv) > 2 else start_index + 1
+    max_emails = int(sys.argv[1])
 else:
-    start_index = 0
-    end_index = len(df)
+    max_emails = len(df)
 
-print(f"Sending emails from row {start_index} to {end_index-1} (Total: {end_index - start_index})")
+
+def load_state(file_path: str) -> dict:
+    if not os.path.exists(file_path):
+        return {"next_index": 0, "sent_emails": []}
+    with open(file_path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    if "next_index" not in data:
+        data["next_index"] = 0
+    if "sent_emails" not in data:
+        data["sent_emails"] = []
+    return data
+
+
+def save_state(file_path: str, state: dict) -> None:
+    with open(file_path, "w", encoding="utf-8") as f:
+        json.dump(state, f, indent=2)
+
+
+state = load_state(STATE_FILE)
+next_index = int(state.get("next_index", 0))
+sent_emails = set(state.get("sent_emails", []))
+
+if next_index >= len(df):
+    print("All emails from the dataset have already been processed.")
+    sys.exit(0)
+
+print(
+    f"Resuming from row {next_index}. Will send up to {max_emails} email(s) in this run."
+)
 
 # Validate required columns
 required_columns = ["contact_email", "company_name"]
@@ -71,7 +97,6 @@ try:
     server.starttls()
     server.login(EMAIL_ADDRESS, EMAIL_PASSWORD)
     print("Successfully connected to Gmail")
-    
 except smtplib.SMTPAuthenticationError:
     print("ERROR: Gmail authentication failed. Check your email and App Password in .env file")
     print("Make sure you have 2FA enabled and are using an App Password (not your regular password)")
@@ -88,14 +113,21 @@ emails_to_send = 50
 emails_to_send = end_index - start_index
 
 try:
-    for index, row in df.iterrows():
-        # Skip rows outside the specified range
-        if index < start_index or index >= end_index:
+    sent_in_this_run = 0
+    for index, row in df.iloc[next_index:].iterrows():
+        if sent_in_this_run >= max_emails:
+            break
+
+        recipient_email = str(row["contact_email"]).strip().lower()
+        if recipient_email in sent_emails:
+            state["next_index"] = int(index) + 1
+            save_state(STATE_FILE, state)
             continue
+
         msg = EmailMessage()
         msg["Subject"] = "Application for Cybersecurity / AI Security Internship"
         msg["From"] = EMAIL_ADDRESS
-        msg["To"] = row["contact_email"]
+        msg["To"] = recipient_email
         msg.set_content(message_body)
 
         # Attach resume
@@ -106,11 +138,19 @@ try:
         try:
             server.send_message(msg)
             print(f"Email sent to {row['company_name']}")
+            sent_emails.add(recipient_email)
+            state["sent_emails"] = sorted(sent_emails)
+            state["next_index"] = int(index) + 1
+            save_state(STATE_FILE, state)
+            sent_in_this_run += 1
 
         except Exception as e:
             print(f"Failed for {row['company_name']}: {e}")
 
-        time.sleep(120)
+        if sent_in_this_run < max_emails:
+            time.sleep(DELAY_SECONDS)
+
+    print(f"Run completed. Sent {sent_in_this_run} email(s). Next row: {state['next_index']}")
 
 finally:
     server.quit()
